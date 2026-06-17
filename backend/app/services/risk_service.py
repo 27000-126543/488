@@ -22,29 +22,34 @@ class RiskService:
         weighted_vol = 0.0
         for p in positions:
             weight = p.market_value / total_value if total_value else 0
-            weighted_vol += (p.volatility ** 2) * (weight ** 2)
+            pos_vol = p.volatility if 0 < p.volatility <= 1 else p.volatility / 100 if p.volatility > 1 else 0.15
+            weighted_vol += (pos_vol ** 2) * (weight ** 2)
 
         n = len(positions)
         if n > 1:
-            avg_correlation = 0.3
-            diversification = 2 * avg_correlation * sum(
-                (positions[i].volatility * positions[i].market_value / total_value) *
-                (positions[j].volatility * positions[j].market_value / total_value)
-                for i in range(n) for j in range(i + 1, n)
-            )
-            weighted_vol += diversification
+            avg_correlation = 0.25
+            for i in range(n):
+                for j in range(i + 1, n):
+                    vi = positions[i].volatility if 0 < positions[i].volatility <= 1 else positions[i].volatility / 100 if positions[i].volatility > 1 else 0.15
+                    vj = positions[j].volatility if 0 < positions[j].volatility <= 1 else positions[j].volatility / 100 if positions[j].volatility > 1 else 0.15
+                    wi = positions[i].market_value / total_value
+                    wj = positions[j].market_value / total_value
+                    weighted_vol += 2 * avg_correlation * vi * vj * wi * wj
 
-        return math.sqrt(weighted_vol) * 100
+        annual_vol = math.sqrt(max(0.0, weighted_vol))
+        daily_vol = annual_vol / math.sqrt(252)
+        return daily_vol * 100
 
     def calculate_var_historical(
         self,
         portfolio_value: float,
-        volatility: float,
+        daily_vol_pct: float,
         confidence: float = 0.95,
         days: int = 1
     ) -> float:
-        z_score = stats.norm.ppf(1 - (1 - confidence) / 2)
-        var = portfolio_value * volatility * z_score * math.sqrt(days) / 100
+        daily_vol = daily_vol_pct / 100
+        z_score = stats.norm.ppf(confidence)
+        var = portfolio_value * daily_vol * z_score * math.sqrt(days)
         return var
 
     def calculate_var_parametric(
@@ -58,7 +63,7 @@ class RiskService:
         mean_return = np.mean(returns)
         std_return = np.std(returns)
         z_score = stats.norm.ppf(1 - confidence)
-        var = portfolio_value * (mean_return - z_score * std_return)
+        var = portfolio_value * abs(mean_return - z_score * std_return)
         return abs(var)
 
     def calculate_expected_shortfall(
@@ -94,13 +99,14 @@ class RiskService:
     ) -> float:
         if not returns or len(returns) < 2:
             return 0.0
-        excess_returns = [r - risk_free_rate / 252 for r in returns]
+        daily_rf = risk_free_rate / 252
+        excess_returns = [r - daily_rf for r in returns]
         mean_excess = np.mean(excess_returns)
         std_excess = np.std(excess_returns)
         if std_excess == 0:
             return 0.0
         sharpe = (mean_excess / std_excess) * math.sqrt(252)
-        return sharpe
+        return float(sharpe)
 
     def calculate_max_drawdown(self, values: List[float]) -> float:
         if not values or len(values) < 2:
@@ -125,6 +131,10 @@ class RiskService:
         time_to_expiry: float = 0.5,
         is_call: bool = True
     ) -> dict:
+        if volatility <= 0:
+            volatility = 0.2
+        if time_to_expiry <= 0:
+            time_to_expiry = 0.01
         d1 = (math.log(spot_price / strike_price) + (risk_free_rate + 0.5 * volatility ** 2) * time_to_expiry) / \
              (volatility * math.sqrt(time_to_expiry))
         d2 = d1 - volatility * math.sqrt(time_to_expiry)
@@ -154,12 +164,14 @@ class RiskService:
 
     def calculate_portfolio_risk(self, db: Session, portfolio: models.Portfolio) -> models.RiskMetrics:
         positions = portfolio.positions
-        total_value = portfolio.total_value
+        total_value = portfolio.total_value if portfolio.total_value > 0 else sum(p.market_value for p in positions)
 
-        volatility = self.calculate_portfolio_volatility(positions)
-        var_95 = self.calculate_var_historical(total_value, volatility, 0.95)
-        var_99 = self.calculate_var_historical(total_value, volatility, 0.99)
-        var_pct = (var_95 / total_value * 100) if total_value else 0
+        daily_vol_pct = self.calculate_portfolio_volatility(positions)
+        annual_vol_pct = daily_vol_pct * math.sqrt(252)
+
+        var_95 = self.calculate_var_historical(total_value, daily_vol_pct, 0.95)
+        var_99 = self.calculate_var_historical(total_value, daily_vol_pct, 0.99)
+        var_pct = (var_95 / total_value * 100) if total_value > 0 else 0
         concentration_ratio = self.calculate_concentration_ratio(positions)
 
         returns = []
@@ -171,10 +183,16 @@ class RiskService:
             .all()
         )
         for pr in performance_records:
-            returns.append(pr.daily_return / 100)
+            r = pr.daily_return
+            if abs(r) > 1:
+                r = r / 100
+            returns.append(r)
 
-        if not returns:
-            returns = [volatility / 100 * (i % 3 - 1) * 0.1 for i in range(20)]
+        if not returns or len(returns) < 10:
+            base_vol = daily_vol_pct / 100
+            np.random.seed(portfolio.id or 42)
+            simulated = np.random.normal(0, base_vol if base_vol > 0 else 0.01, size=30)
+            returns = returns + simulated.tolist()
 
         expected_shortfall = self.calculate_expected_shortfall(total_value, returns, 0.95)
         sharpe_ratio = self.calculate_sharpe_ratio(returns)
@@ -188,12 +206,11 @@ class RiskService:
 
         max_drawdown = self.calculate_max_drawdown(values)
 
-        var_breached = var_pct > 5.0
-        if var_breached:
+        if var_pct >= 5.0:
             risk_level = "critical"
-        elif var_pct > 3.0:
+        elif var_pct >= 3.0:
             risk_level = "high"
-        elif var_pct > 1.5:
+        elif var_pct >= 1.5:
             risk_level = "medium"
         else:
             risk_level = "normal"
@@ -206,15 +223,21 @@ class RiskService:
         total_beta = 0.0
 
         for p in positions:
-            weight = p.market_value / total_value if total_value else 0
-            total_beta += p.beta * weight
+            weight = p.market_value / total_value if total_value > 0 else 0
+            b = p.beta if -5 <= (p.beta or 0) <= 5 else 1.0
+            total_beta += b * weight
 
-            if p.market_type == models.MarketType.FUTURES:
+            if p.market_type == models.MarketType.FUTURES and p.current_price > 0:
+                vol_used = p.volatility
+                if vol_used <= 0 or vol_used > 5:
+                    vol_used = 0.2
+                elif vol_used > 1:
+                    vol_used = vol_used / 100
                 greeks = self.calculate_greeks(
                     [p],
                     p.current_price,
-                    p.current_price * 1.05,
-                    volatility=p.volatility / 100 if p.volatility > 0 else 0.2
+                    p.current_price * 1.02,
+                    volatility=vol_used
                 )
                 total_delta += greeks["delta"] * weight
                 total_gamma += greeks["gamma"] * weight
@@ -228,17 +251,17 @@ class RiskService:
             var_99=round(var_99, 2),
             var_pct=round(var_pct, 4),
             expected_shortfall=round(expected_shortfall, 2),
-            volatility=round(volatility, 4),
+            volatility=round(annual_vol_pct, 4),
             sharpe_ratio=round(sharpe_ratio, 4),
             beta=round(total_beta, 4),
             delta=round(total_delta, 4),
-            gamma=round(total_gamma, 4),
+            gamma=round(total_gamma, 6),
             theta=round(total_theta, 4),
             vega=round(total_vega, 4),
             rho=round(total_rho, 4),
             concentration_ratio=round(concentration_ratio, 4),
             max_drawdown=round(max_drawdown, 4),
-            var_breached=var_breached,
+            var_breached=var_pct >= 5.0,
             risk_level=risk_level,
             timestamp=datetime.utcnow()
         )
@@ -278,10 +301,10 @@ class RiskService:
         if metrics.var_breached:
             alerts.append(f"VaR突破阈值：当前VaR {metrics.var_pct:.2f}% 超过5%警戒线")
 
-        if metrics.concentration_ratio > 0.3:
+        if metrics.concentration_ratio > 0.4:
             alerts.append(f"持仓集中度过高：HHI指数 {metrics.concentration_ratio:.4f}")
 
-        if metrics.max_drawdown > 15:
+        if metrics.max_drawdown > 20:
             alerts.append(f"最大回撤过大：{metrics.max_drawdown:.2f}%")
 
         return alerts
@@ -294,30 +317,38 @@ class RiskService:
         if not metrics or not portfolio:
             return suggestions
 
-        if metrics.delta > 0.5:
+        if metrics.delta > 0.3 and portfolio.total_value > 0:
             suggestions.append({
                 "type": "delta_hedge",
                 "action": "sell_index_futures",
                 "contract": "ES",
                 "direction": "做空股指期货对冲Delta风险",
-                "notional": round(abs(metrics.delta) * portfolio.total_value * 0.3, 2)
+                "notional": round(abs(metrics.delta) * portfolio.total_value * 0.2, 2)
             })
 
-        if metrics.vega < -0.1:
+        if metrics.vega < -0.05 and portfolio.total_value > 0:
             suggestions.append({
                 "type": "vega_hedge",
-                "action": "buy_options",
-                "contract": "SPY CALL",
                 "direction": "买入看涨期权增加Vega敞口",
-                "notional": round(abs(metrics.vega) * portfolio.total_value * 0.2, 2)
+                "contract": "SPY CALL",
+                "notional": round(abs(metrics.vega) * portfolio.total_value * 0.1, 2)
             })
 
-        if metrics.var_breached:
+        if metrics.var_breached and portfolio.total_value > 0:
+            reduction_pct = min(30, metrics.var_pct)
             suggestions.append({
                 "type": "var_reduction",
                 "action": "reduce_position",
-                "direction": "降低高波动资产仓位以缩减VaR",
-                "target_reduction": "15%"
+                "direction": f"降低高波动资产仓位以缩减VaR",
+                "target_reduction": f"{reduction_pct:.0f}%"
+            })
+
+        if metrics.concentration_ratio > 0.4:
+            suggestions.append({
+                "type": "concentration",
+                "action": "diversify",
+                "direction": "分散持仓以降低集中度风险",
+                "target_hhi": "0.30"
             })
 
         return suggestions

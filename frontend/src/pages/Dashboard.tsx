@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useRef } from 'react'
-import { Row, Col, Card, Statistic, Table, Tag, Space, Button, Select } from 'antd'
+import React, { useEffect, useState, useRef, useMemo } from 'react'
+import { Row, Col, Card, Statistic, Table, Tag, Space, Button, Select, message } from 'antd'
 import {
   RiseOutlined,
   FallOutlined,
@@ -8,34 +8,49 @@ import {
   DollarOutlined,
   ExclamationCircleOutlined,
   DownloadOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons'
 import ReactECharts from 'echarts-for-react'
 import { useDashboardStore } from '../store/dashboard'
 import { useAuthStore } from '../store/auth'
-import { dashboardApi, marketDataApi } from '../api/endpoints'
 
 const { Option } = Select
 
 const DashboardPage: React.FC = () => {
-  const { stats, riskHeatmap, tradeFrequency, pendingQueue } = useDashboardStore()
-  const { fetchStats, fetchRiskHeatmap, fetchTradeFrequency, fetchPendingQueue } = useDashboardStore()
+  const {
+    stats,
+    riskHeatmap,
+    tradeFrequency,
+    pendingQueue,
+    marketData,
+    traders,
+    filters,
+    setFilters,
+    fetchAll,
+    fetchStats,
+    fetchRiskHeatmap,
+    fetchTradeFrequency,
+    fetchPendingQueue,
+    fetchMarketData,
+    fetchTraders,
+    exportSummary,
+  } = useDashboardStore()
   const { user } = useAuthStore()
-  const [marketType, setMarketType] = useState<string>('')
-  const [marketData, setMarketData] = useState<any[]>([])
+  const [frequencyDays, setFrequencyDays] = useState<number>(30)
+  const [exporting, setExporting] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
 
   useEffect(() => {
-    fetchStats()
-    fetchRiskHeatmap()
-    fetchTradeFrequency()
-    fetchPendingQueue()
-    loadMarketData()
+    fetchAll()
+    fetchTraders()
 
     const ws = new WebSocket(`ws://${window.location.host}/ws/market`)
     ws.onmessage = (event) => {
       const data = JSON.parse(event.data)
       if (data.type === 'market_data') {
-        setMarketData(data.data)
+        if (!filters.market_type) {
+          useDashboardStore.setState({ marketData: data.data })
+        }
       }
     }
     wsRef.current = ws
@@ -53,28 +68,39 @@ const DashboardPage: React.FC = () => {
     }
   }, [])
 
-  const loadMarketData = async () => {
-    try {
-      const response = await marketDataApi.list(marketType || undefined)
-      setMarketData(response.data)
-    } catch (error) {
-      console.error('Failed to load market data:', error)
-    }
-  }
+  useEffect(() => {
+    fetchAll()
+  }, [filters])
 
   useEffect(() => {
-    loadMarketData()
-  }, [marketType])
+    fetchTradeFrequency(frequencyDays)
+  }, [frequencyDays, filters])
 
   const handleExport = async () => {
+    setExporting(true)
     try {
-      const response = await dashboardApi.exportSummary()
-      console.log('Export summary:', response.data)
-      // 可以在这里实现下载功能
-    } catch (error) {
-      console.error('Export failed:', error)
+      const result = await exportSummary()
+      if (result.success) {
+        message.success('月报已成功导出，请查看下载文件')
+      } else {
+        message.error(result.error || '导出月报失败')
+      }
+    } catch (error: any) {
+      message.error(error?.message || '导出月报失败，请稍后重试')
+    } finally {
+      setExporting(false)
     }
   }
+
+  const traderOptions = useMemo(() => {
+    return traders
+      .filter((t: any) => user?.role === 'general_manager' || user?.role === 'risk_manager' ? true : t.id === user?.id)
+      .map((t: any) => (
+        <Option key={t.id} value={t.id}>
+          {t.full_name || t.username}
+        </Option>
+      ))
+  }, [traders, user])
 
   const getRiskColor = (level: string) => {
     const colors: Record<string, string> = {
@@ -305,6 +331,71 @@ const DashboardPage: React.FC = () => {
 
   return (
     <div>
+      <Card style={{ marginBottom: 16 }} size="small">
+        <Space wrap>
+          <span style={{ fontWeight: 500 }}>全局筛选：</span>
+
+          <Select
+            placeholder="市场类型"
+            style={{ width: 140 }}
+            allowClear
+            value={filters.market_type || undefined}
+            onChange={(v) => setFilters({ market_type: v || undefined })}
+          >
+            <Option value="stock">股票</Option>
+            <Option value="forex">外汇</Option>
+            <Option value="crypto">加密货币</Option>
+            <Option value="futures">期货</Option>
+          </Select>
+
+          <Select
+            placeholder="币种"
+            style={{ width: 120 }}
+            allowClear
+            value={filters.currency || undefined}
+            onChange={(v) => setFilters({ currency: v || undefined })}
+          >
+            <Option value="USD">USD</Option>
+            <Option value="EUR">EUR</Option>
+            <Option value="CNY">CNY</Option>
+            <Option value="JPY">JPY</Option>
+            <Option value="GBP">GBP</Option>
+          </Select>
+
+          {(user?.role === 'general_manager' || user?.role === 'risk_manager') && (
+            <Select
+              placeholder="交易员"
+              style={{ width: 160 }}
+              allowClear
+              value={filters.trader_id || undefined}
+              onChange={(v) => setFilters({ trader_id: v || undefined })}
+              showSearch
+              optionFilterProp="children"
+            >
+              {traderOptions}
+            </Select>
+          )}
+
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            onClick={() => fetchAll()}
+          >
+            刷新
+          </Button>
+
+          {(filters.market_type || filters.currency || filters.trader_id) && (
+            <Button
+              size="small"
+              type="link"
+              onClick={() => setFilters({ market_type: undefined, currency: undefined, trader_id: undefined })}
+            >
+              清除筛选
+            </Button>
+          )}
+        </Space>
+      </Card>
+
       <Row gutter={[16, 16]}>
         <Col span={6}>
           <Card>
@@ -325,7 +416,7 @@ const DashboardPage: React.FC = () => {
               precision={2}
               prefix={stats.daily_pnl >= 0 ? <RiseOutlined /> : <FallOutlined />}
               valueStyle={{ color: stats.daily_pnl >= 0 ? '#52c41a' : '#ff4d4f' }}
-              suffix={`(${stats.daily_pnl_pct?.toFixed(2)}%)`}
+              suffix={`(${stats.daily_pnl_pct?.toFixed?.(2) || 0}%)`}
             />
           </Card>
         </Col>
@@ -345,11 +436,18 @@ const DashboardPage: React.FC = () => {
               title="风险等级"
               value={getRiskText(stats.risk_level)}
               prefix={<SafetyCertificateOutlined />}
-              valueStyle={{ color: getRiskColor(stats.risk_level) === 'green' ? '#52c41a' : getRiskColor(stats.risk_level) === 'red' ? '#ff4d4f' : '#faad14' }}
+              valueStyle={{
+                color:
+                  getRiskColor(stats.risk_level) === 'green'
+                    ? '#52c41a'
+                    : getRiskColor(stats.risk_level) === 'red'
+                    ? '#ff4d4f'
+                    : '#faad14',
+              }}
             />
             <div style={{ marginTop: 8 }}>
               <Tag color={getRiskColor(stats.risk_level)}>
-                VaR 95%: ${stats.var_95?.toLocaleString()}
+                VaR 95%: ${(stats.var_95 || 0)?.toLocaleString?.() || 0}
               </Tag>
             </div>
           </Card>
@@ -362,15 +460,20 @@ const DashboardPage: React.FC = () => {
             title="交易频次"
             extra={
               <Space>
-                <Select defaultValue="30d" style={{ width: 100 }} size="small">
-                  <Option value="7d">近7天</Option>
-                  <Option value="30d">近30天</Option>
-                  <Option value="90d">近90天</Option>
+                <Select
+                  value={frequencyDays}
+                  style={{ width: 100 }}
+                  size="small"
+                  onChange={setFrequencyDays}
+                >
+                  <Option value={7}>近7天</Option>
+                  <Option value={30}>近30天</Option>
+                  <Option value={90}>近90天</Option>
                 </Select>
               </Space>
             }
           >
-            <ReactECharts option={getValueChartOption()} style={{ height: 280 }} />
+            <ReactECharts option={getValueChartOption()} style={{ height: 280 }} notMerge />
           </Card>
         </Col>
         <Col span={8}>
@@ -385,6 +488,7 @@ const DashboardPage: React.FC = () => {
               pagination={false}
               scroll={{ y: 240 }}
               rowKey="order_id"
+              locale={{ emptyText: '暂无待审批订单' }}
             />
           </Card>
         </Col>
@@ -399,13 +503,14 @@ const DashboardPage: React.FC = () => {
                 type="primary"
                 icon={<DownloadOutlined />}
                 size="small"
+                loading={exporting}
                 onClick={handleExport}
               >
                 导出月报
               </Button>
             }
           >
-            <ReactECharts option={getHeatmapOption()} style={{ height: 320 }} />
+            <ReactECharts option={getHeatmapOption()} style={{ height: 320 }} notMerge />
           </Card>
         </Col>
         <Col span={8}>
@@ -413,10 +518,12 @@ const DashboardPage: React.FC = () => {
             title="实时行情"
             extra={
               <Select
-                defaultValue=""
+                value={filters.market_type || undefined}
+                placeholder="全部"
                 style={{ width: 120 }}
                 size="small"
-                onChange={setMarketType}
+                allowClear
+                onChange={(v) => setFilters({ market_type: v || undefined })}
               >
                 <Option value="">全部</Option>
                 <Option value="stock">股票</Option>
@@ -433,6 +540,7 @@ const DashboardPage: React.FC = () => {
               pagination={false}
               scroll={{ y: 280 }}
               rowKey="symbol"
+              locale={{ emptyText: '暂无行情数据' }}
             />
           </Card>
         </Col>

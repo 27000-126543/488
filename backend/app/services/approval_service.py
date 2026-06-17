@@ -30,18 +30,29 @@ class ApprovalService:
         db.add(dept_approval)
         approvals.append(dept_approval)
 
-        risk_approval = models.Approval(
-            order_id=order.id,
-            level=ApprovalLevel.RISK_COMMITTEE,
-            deadline=datetime.utcnow() + timedelta(minutes=settings.APPROVAL_TIMEOUT_MINUTES * 2)
-        )
-        db.add(risk_approval)
-        approvals.append(risk_approval)
-
         db.commit()
         db.refresh(order)
 
         return approvals
+
+    def _can_user_process_level(self, user: models.User, level: ApprovalLevel) -> bool:
+        if user.role == UserRole.GENERAL_MANAGER:
+            return True
+        if level == ApprovalLevel.DEPT_HEAD:
+            return user.role == UserRole.RISK_MANAGER or user.role == UserRole.GENERAL_MANAGER
+        if level == ApprovalLevel.RISK_COMMITTEE:
+            return user.role == UserRole.RISK_MANAGER or user.role == UserRole.GENERAL_MANAGER
+        if level == ApprovalLevel.CRO:
+            return user.role == UserRole.GENERAL_MANAGER
+        return False
+
+    def _get_current_active_approval(self, order: models.Order) -> Optional[models.Approval]:
+        if not order.current_approval_level:
+            return None
+        for appr in order.approvals:
+            if appr.level == order.current_approval_level and not appr.is_approved and not appr.is_rejected:
+                return appr
+        return None
 
     def process_approval(
         self,
@@ -64,15 +75,11 @@ class ApprovalService:
 
         order = approval.order
 
-        if approval.level == ApprovalLevel.DEPT_HEAD:
-            if approver.role not in [UserRole.GENERAL_MANAGER, UserRole.RISK_MANAGER]:
-                return None
-        elif approval.level == ApprovalLevel.RISK_COMMITTEE:
-            if approver.role not in [UserRole.RISK_MANAGER, UserRole.GENERAL_MANAGER]:
-                return None
-        elif approval.level == ApprovalLevel.CRO:
-            if approver.role != UserRole.GENERAL_MANAGER:
-                return None
+        if order.current_approval_level != approval.level:
+            return None
+
+        if not self._can_user_process_level(approver, approval.level):
+            return None
 
         approval.is_approved = is_approved
         approval.is_rejected = not is_approved
@@ -83,6 +90,7 @@ class ApprovalService:
         if not is_approved:
             order.status = OrderStatus.REJECTED
             order.reason = comment
+            order.current_approval_level = None
             db.commit()
             return approval
 
@@ -91,21 +99,12 @@ class ApprovalService:
             order.current_approval_level = next_level
             order.status = OrderStatus.PENDING_APPROVAL
 
-            existing_next = (
-                db.query(models.Approval)
-                .filter(
-                    models.Approval.order_id == order.id,
-                    models.Approval.level == next_level
-                )
-                .first()
+            next_approval = models.Approval(
+                order_id=order.id,
+                level=next_level,
+                deadline=datetime.utcnow() + timedelta(minutes=settings.APPROVAL_TIMEOUT_MINUTES)
             )
-            if not existing_next:
-                next_approval = models.Approval(
-                    order_id=order.id,
-                    level=next_level,
-                    deadline=datetime.utcnow() + timedelta(minutes=settings.APPROVAL_TIMEOUT_MINUTES)
-                )
-                db.add(next_approval)
+            db.add(next_approval)
         else:
             order.status = OrderStatus.APPROVED
             order.current_approval_level = None
@@ -141,13 +140,16 @@ class ApprovalService:
                 models.Approval.is_rejected == False,
                 models.Approval.is_escalated == False,
                 models.Approval.deadline < now,
-                models.Order.status == OrderStatus.PENDING_APPROVAL
+                models.Order.status.in_([OrderStatus.PENDING_APPROVAL, OrderStatus.ESCALATED]),
+                models.Order.current_approval_level == models.Approval.level
             )
             .all()
         )
 
         for approval in pending_approvals:
             approval.is_escalated = True
+            approval.is_approved = False
+            approval.is_rejected = False
 
             order = approval.order
             next_level = self._get_next_level(approval.level)
@@ -163,13 +165,6 @@ class ApprovalService:
                 )
                 db.add(next_approval)
             else:
-                cro_approval = models.Approval(
-                    order_id=order.id,
-                    level=ApprovalLevel.CRO,
-                    deadline=now + timedelta(minutes=settings.APPROVAL_TIMEOUT_MINUTES)
-                )
-                db.add(cro_approval)
-                order.current_approval_level = ApprovalLevel.CRO
                 order.status = OrderStatus.ESCALATED
 
             escalated_orders.append(order)
@@ -184,30 +179,36 @@ class ApprovalService:
         db: Session,
         user: models.User
     ) -> List[models.Order]:
-        query = (
+        if user.role not in [UserRole.RISK_MANAGER, UserRole.GENERAL_MANAGER]:
+            return []
+
+        all_orders = (
             db.query(models.Order)
             .join(models.Approval)
             .filter(
                 models.Order.status.in_([OrderStatus.PENDING_APPROVAL, OrderStatus.ESCALATED]),
                 models.Approval.is_approved == False,
-                models.Approval.is_rejected == False
+                models.Approval.is_rejected == False,
+                models.Approval.level == models.Order.current_approval_level
             )
+            .order_by(models.Order.created_at.desc())
+            .all()
         )
 
-        if user.role == UserRole.RISK_MANAGER:
-            query = query.filter(
-                models.Approval.level.in_([
-                    ApprovalLevel.DEPT_HEAD,
-                    ApprovalLevel.RISK_COMMITTEE,
-                    ApprovalLevel.CRO
-                ])
-            )
-        elif user.role == UserRole.GENERAL_MANAGER:
-            pass
-        else:
-            return []
+        result = []
+        seen = set()
+        for order in all_orders:
+            if order.id in seen:
+                continue
+            current_approval = self._get_current_active_approval(order)
+            if not current_approval:
+                continue
+            if not self._can_user_process_level(user, current_approval.level):
+                continue
+            seen.add(order.id)
+            result.append(order)
 
-        return query.order_by(models.Order.created_at.desc()).all()
+        return result
 
     def get_approvals_by_order(self, db: Session, order_id: int) -> List[models.Approval]:
         return (

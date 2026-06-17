@@ -22,56 +22,70 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation()
   const { user, logout } = useAuthStore()
 
-  const menuItems = [
-    {
-      key: '/dashboard',
-      icon: <DashboardOutlined />,
-      label: '首页大屏',
-    },
-    {
-      key: '/market',
-      icon: <LineChartOutlined />,
-      label: '行情中心',
-    },
-    {
-      key: '/portfolios',
-      icon: <WalletOutlined />,
-      label: '投资组合',
-    },
-    {
-      key: '/orders',
-      icon: <FileTextOutlined />,
-      label: '订单管理',
-    },
-    {
-      key: '/approvals',
-      icon: <SafetyCertificateOutlined />,
-      label: '审批中心',
-    },
-    {
-      key: '/risk',
-      icon: <FundOutlined />,
-      label: '风控监控',
-    },
-    {
-      key: '/events',
-      icon: <NotificationOutlined />,
-      label: '事件中心',
-    },
-    {
-      key: '/performance',
-      icon: <LineChartOutlined />,
-      label: '绩效分析',
-    },
-  ]
-
-  if (user?.role === 'general_manager' || user?.role === 'risk_manager') {
-    menuItems.push({
-      key: '/users',
-      icon: <TeamOutlined />,
-      label: '用户管理',
-    })
+  const buildMenuItems = () => {
+    const role = user?.role
+    const allItems = [
+      {
+        key: '/dashboard',
+        icon: <DashboardOutlined />,
+        label: '首页大屏',
+        roles: ['trader', 'analyst', 'risk_manager', 'general_manager'],
+      },
+      {
+        key: '/market',
+        icon: <LineChartOutlined />,
+        label: '行情中心',
+        roles: ['trader', 'analyst', 'risk_manager', 'general_manager'],
+      },
+      {
+        key: '/portfolios',
+        icon: <WalletOutlined />,
+        label: '投资组合',
+        roles: ['trader', 'analyst', 'risk_manager', 'general_manager'],
+      },
+      {
+        key: '/orders',
+        icon: <FileTextOutlined />,
+        label: '订单管理',
+        roles: ['trader', 'risk_manager', 'general_manager'],
+      },
+      {
+        key: '/approvals',
+        icon: <SafetyCertificateOutlined />,
+        label: '审批中心',
+        roles: ['risk_manager', 'general_manager'],
+      },
+      {
+        key: '/risk',
+        icon: <FundOutlined />,
+        label: '风控监控',
+        roles: ['trader', 'risk_manager', 'general_manager'],
+      },
+      {
+        key: '/events',
+        icon: <NotificationOutlined />,
+        label: '事件中心',
+        roles: ['trader', 'analyst', 'risk_manager', 'general_manager'],
+      },
+      {
+        key: '/performance',
+        icon: <LineChartOutlined />,
+        label: '绩效分析',
+        roles: ['trader', 'analyst', 'risk_manager', 'general_manager'],
+      },
+      {
+        key: '/users',
+        icon: <TeamOutlined />,
+        label: '用户管理',
+        roles: ['risk_manager', 'general_manager'],
+      },
+    ]
+    return allItems
+      .filter((item) => !role || item.roles.includes(role))
+      .map(({ roles, ...rest }) => rest)
   }
+
+  const menuItems = buildMenuItems()
 
   const userMenuItems = [
     {

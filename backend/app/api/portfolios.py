@@ -15,22 +15,22 @@ def list_portfolios(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    query = db.query(models.Portfolio)
     if current_user.role == models.UserRole.TRADER:
-        portfolios = (
-            db.query(models.Portfolio)
-            .filter(models.Portfolio.owner_id == current_user.id)
-            .all()
-        )
-    else:
-        portfolios = db.query(models.Portfolio).all()
-
+        query = query.filter(models.Portfolio.owner_id == current_user.id)
+    elif current_user.role == models.UserRole.ANALYST:
+        query = query.filter(models.Portfolio.is_active == True)
+    portfolios = query.all()
     return portfolios
 
 
 @router.post("", response_model=schemas.PortfolioResponse)
 def create_portfolio(
     portfolio_data: schemas.PortfolioCreate,
-    current_user: models.User = Depends(get_current_user),
+    current_user: models.User = Depends(require_roles(
+        models.UserRole.TRADER,
+        models.UserRole.GENERAL_MANAGER
+    )),
     db: Session = Depends(get_db)
 ):
     portfolio = models.Portfolio(

@@ -197,6 +197,10 @@ def _init_seed_data():
                 event = event_engine.generate_random_event(db)
                 event_engine.process_event(db, event)
 
+        all_portfolios = db.query(models.Portfolio).all()
+        for p in all_portfolios:
+            risk_service.update_risk_metrics(db, p.id)
+
     finally:
         db.close()
 

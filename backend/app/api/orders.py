@@ -19,6 +19,9 @@ def list_orders(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    if current_user.role == models.UserRole.ANALYST:
+        return []
+
     query = db.query(models.Order)
 
     if current_user.role == models.UserRole.TRADER:

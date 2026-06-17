@@ -15,9 +15,15 @@ import PerformancePage from './pages/Performance'
 import UserPage from './pages/User'
 import { useAuthStore } from './store/auth'
 
-const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isAuthenticated } = useAuthStore()
-  return isAuthenticated ? <>{children}</> : <Navigate to="/login" replace />
+const ProtectedRoute: React.FC<{ children: React.ReactNode; roles?: string[] }> = ({ children, roles }) => {
+  const { isAuthenticated, user } = useAuthStore()
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />
+  }
+  if (roles && roles.length > 0 && user?.role && !roles.includes(user.role)) {
+    return <Navigate to="/dashboard" replace />
+  }
+  return <>{children}</>
 }
 
 const App: React.FC = () => {
@@ -59,7 +65,7 @@ const App: React.FC = () => {
           <Route
             path="/orders"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute roles={['trader', 'risk_manager', 'general_manager']}>
                 <MainLayout>
                   <OrderPage />
                 </MainLayout>
@@ -69,7 +75,7 @@ const App: React.FC = () => {
           <Route
             path="/approvals"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute roles={['risk_manager', 'general_manager']}>
                 <MainLayout>
                   <ApprovalPage />
                 </MainLayout>
@@ -79,7 +85,7 @@ const App: React.FC = () => {
           <Route
             path="/risk"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute roles={['trader', 'risk_manager', 'general_manager']}>
                 <MainLayout>
                   <RiskPage />
                 </MainLayout>
@@ -89,7 +95,7 @@ const App: React.FC = () => {
           <Route
             path="/events"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute roles={['trader', 'analyst', 'risk_manager', 'general_manager']}>
                 <MainLayout>
                   <EventPage />
                 </MainLayout>
@@ -99,7 +105,7 @@ const App: React.FC = () => {
           <Route
             path="/performance"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute roles={['trader', 'analyst', 'risk_manager', 'general_manager']}>
                 <MainLayout>
                   <PerformancePage />
                 </MainLayout>
@@ -109,7 +115,7 @@ const App: React.FC = () => {
           <Route
             path="/users"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute roles={['risk_manager', 'general_manager']}>
                 <MainLayout>
                   <UserPage />
                 </MainLayout>

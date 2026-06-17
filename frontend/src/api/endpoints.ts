@@ -98,12 +98,24 @@ export const performanceApi = {
   backtest: (data: any) => api.post('/performance/backtest', data),
 }
 
+export interface DashboardFilters {
+  market_type?: string
+  currency?: string
+  trader_id?: number
+}
+
 export const dashboardApi = {
-  getStats: () => api.get('/dashboard/stats'),
-  getRiskHeatmap: () => api.get('/dashboard/risk-heatmap'),
-  getTradeFrequency: (days = 30) => api.get('/dashboard/trade-frequency', { params: { days } }),
-  getPendingQueue: () => api.get('/dashboard/pending-queue'),
-  exportSummary: () => api.get('/dashboard/summary/export'),
+  getStats: (filters?: DashboardFilters) => api.get('/dashboard/stats', { params: filters }),
+  getRiskHeatmap: (filters?: DashboardFilters) => api.get('/dashboard/risk-heatmap', { params: filters }),
+  getTradeFrequency: (days = 30, filters?: DashboardFilters) => api.get('/dashboard/trade-frequency', { params: { days, ...filters } }),
+  getPendingQueue: (filters?: DashboardFilters) => api.get('/dashboard/pending-queue', { params: filters }),
+  getMarketData: (filters?: DashboardFilters) => api.get('/dashboard/market-data', { params: filters }),
+  getTraders: () => api.get('/dashboard/traders'),
+  exportSummary: (filters?: DashboardFilters) =>
+    api.get('/dashboard/summary/export', {
+      params: filters,
+      responseType: 'blob',
+    }),
 }
 
 export const userApi = {
